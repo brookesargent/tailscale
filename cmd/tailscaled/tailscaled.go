@@ -565,8 +565,16 @@ func run() (err error) {
 	// Always clean up, even if we're going to run the server. This covers cases
 	// such as when a system was rebooted without shutting down, or tailscaled
 	// crashed, and would for example restore system DNS configuration.
-	dns.CleanUp(logf, netMon, sys.Bus.Get(), sys.HealthTracker.Get(), args.tunname)
-	router.CleanUp(logf, netMon, args.tunname)
+	//
+	// Skip the cleanup when another process holds the tunnel interface open.
+	// That process is a running tailscaled, and the cleanup would remove its
+	// addresses, routes, firewall rules and DNS configuration. See #21904.
+	if router.InterfaceInUse(args.tunname) {
+		logf("%s is in use by another process; skipping DNS and router cleanup", args.tunname)
+	} else {
+		dns.CleanUp(logf, netMon, sys.Bus.Get(), sys.HealthTracker.Get(), args.tunname)
+		router.CleanUp(logf, netMon, args.tunname)
+	}
 	// If the cleanUp flag was passed, then exit.
 	if args.cleanUp {
 		return nil

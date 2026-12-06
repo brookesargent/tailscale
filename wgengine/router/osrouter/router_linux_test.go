@@ -22,6 +22,7 @@ import (
 	"github.com/tailscale/netlink"
 	"github.com/tailscale/wireguard-go/tun"
 	"go4.org/netipx"
+	"golang.org/x/sys/unix"
 	"tailscale.com/health"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/tsaddr"
@@ -2169,6 +2170,36 @@ func TestSetSnapshotsV6Usable(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("interfaceV6Usable called %d times during one Set; want 1 (snapshotted)", calls)
+	}
+}
+
+func TestLinkInUse(t *testing.T) {
+	tun := func(nonPersist bool, flags uint32) netlink.Link {
+		return &netlink.Tuntap{
+			LinkAttrs:  netlink.LinkAttrs{Name: "tailscale0", RawFlags: flags},
+			NonPersist: nonPersist,
+		}
+	}
+	const up = unix.IFF_UP | unix.IFF_RUNNING
+	tests := []struct {
+		name string
+		link netlink.Link
+		want bool
+	}{
+		{"non-persistent tun, up", tun(true, up), true},
+		{"non-persistent tun, administratively down", tun(true, 0), true},
+		{"persistent tun, held open", tun(false, up), true},
+		{"persistent tun, orphaned", tun(false, unix.IFF_UP), false},
+		{"persistent tun, orphaned and down", tun(false, 0), false},
+		{"not a tun, running", &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{RawFlags: up}}, true},
+		{"not a tun, no carrier", &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{RawFlags: unix.IFF_UP}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := linkInUse(tt.link); got != tt.want {
+				t.Errorf("linkInUse = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

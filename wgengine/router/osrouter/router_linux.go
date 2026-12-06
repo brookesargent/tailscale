@@ -51,6 +51,7 @@ func init() {
 	router.HookCleanUp.Set(func(logf logger.Logf, netMon *netmon.Monitor, ifName string) {
 		cleanUp(logf, ifName)
 	})
+	router.HookInterfaceInUse.Set(tunInUse)
 }
 
 var getDistroFunc = distro.Get
@@ -1982,9 +1983,42 @@ func platformCanNetfilter() bool {
 	return true
 }
 
+// tunInUse reports whether a process holds the tunnel interface
+// interfaceName open.
+func tunInUse(interfaceName string) bool {
+	if interfaceName == "userspace-networking" {
+		return false
+	}
+	link, err := netlink.LinkByName(interfaceName)
+	if err != nil {
+		return false
+	}
+	return linkInUse(link)
+}
+
+// linkInUse reports whether a process holds the tunnel interface link open.
+//
+// The kernel destroys a non-persistent tun when the process holding it
+// exits, so a non-persistent tun that exists is in use. A persistent tun
+// outlives its process. It has carrier (IFF_RUNNING) only while a process
+// holds it open.
+//
+// A persistent tun that is held open but administratively down has no
+// carrier, so linkInUse reports false for it. Kernels that do not report
+// whether a tun is persistent get the carrier check too.
+func linkInUse(link netlink.Link) bool {
+	if tt, ok := link.(*netlink.Tuntap); ok && tt.NonPersist {
+		return true
+	}
+	return link.Attrs().RawFlags&unix.IFF_RUNNING != 0
+}
+
 // cleanUp removes all the rules and routes that were added by the linux router.
 // The function calls cleanUp for both iptables and nftables since which ever
 // netfilter runner is used, the cleanUp function for the other one doesn't do anything.
+//
+// The caller must first check with tunInUse that no process holds
+// interfaceName open.
 func cleanUp(logf logger.Logf, interfaceName string) {
 	if interfaceName == "userspace-networking" {
 		return
@@ -1999,7 +2033,8 @@ func cleanUp(logf logger.Logf, interfaceName string) {
 // removeOrphanedAddrsForCleanup removes every Tailscale-range address from
 // interfaceName. On the teardown path (tailscaled --cleanup, and the cleanup at
 // daemon start) there is no desired config or running router, so every such
-// address is an orphan. Best-effort: failures are logged, not returned.
+// address is an orphan. The teardown path is skipped when a process holds the
+// interface open; see tunInUse. Best-effort: failures are logged, not returned.
 func removeOrphanedAddrsForCleanup(logf logger.Logf, cmd commandRunner, interfaceName string) {
 	// A minimal router suffices: delAddress reaches delLoopbackRule, which
 	// returns early because netfilterMode is netfilterOff (the zero value), so
